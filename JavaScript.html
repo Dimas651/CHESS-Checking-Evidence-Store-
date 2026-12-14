@@ -10,6 +10,9 @@
     activeModalGroupId: null
   };
 
+  // Konteks transaksi yang sedang dibuka di modal Compare
+  let activeCompareCtx = null;
+
   window.addEventListener("load", function() {
     loadPeriod("", 0);
   });
@@ -352,7 +355,10 @@
     if (!g) return;
 
     const updates = g.items.map(function(it) { return { row: it.row, status: "CLEAR", comment: "" }; });
-    g.items.forEach(function(it) { it.status = "CLEAR"; });
+    g.items.forEach(function(it) {
+      it.status = "CLEAR";
+      it.comment = "";
+    });
     g.isAllClear = true;
     if (fromModal) closeModal();
     updateBadges();
@@ -376,7 +382,7 @@
     if (!it) return;
 
     it.status = newStatus;
-    if (commentText) it.comment = commentText;
+    it.comment = (newStatus === "CLEAR") ? "" : (commentText || it.comment || "");
     g.isAllClear = g.items.every(function(x) { return x.status === "CLEAR"; });
 
     updateBadges();
@@ -400,7 +406,9 @@
       }]);
   }
 
- // Bandingkan dengan store lawan (2 Halaman: Data Analysis & Surat Jalan 2 Store)
+  // =========================================================================
+  // MODAL COMPARE TRANSFER IN / OUT (2 HALAMAN + CLEAR 2 STORE + AUTO-COMMENT)
+  // =========================================================================
   function openCompareModal(groupId) {
     const g = state.intito.groups.find(function(x) { return x.groupId === groupId; });
     if (!g) return;
@@ -435,7 +443,10 @@
           body.innerHTML = '<div class="center-msg" style="color:#dc2626;">⚠️ ' + esc(res.error) + '</div>';
           return;
         }
-        state.compareCache[opp.id] = res.rows || [];
+        state.compareCache[opp.id] = {
+          indCol: res.indCol || 8,
+          rows: res.rows || []
+        };
         renderCompareResult(g, currentStoreName, opp, state.compareCache[opp.id]);
       })
       .withFailureHandler(function(err) {
@@ -457,12 +468,13 @@
     pg2.style.display = (pageIdx === 2) ? "block" : "none";
   }
 
-  function renderCompareResult(g, currentStoreName, opp, oppRows) {
+  function renderCompareResult(g, currentStoreName, opp, oppData) {
     const body = document.getElementById("cmpBody");
+    const oppRows = Array.isArray(oppData) ? oppData : (oppData.rows || []);
+    const oppIndCol = oppData.indCol || 8;
     const dNum = Number(g.date);
     const curNorm = currentStoreName.toUpperCase().replace(/[^A-Z0-9]/g, "");
 
-    // Filter baris lawan yang menyebut store aktif pada tanggal sama (atau H-1 / H+1)
     const oppRelevant = oppRows.filter(function(r) {
       const rStoreNorm = String(r.store || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
       const storeMatch = !rStoreNorm || rStoreNorm.indexOf(curNorm) > -1 || curNorm.indexOf(rStoreNorm) > -1;
@@ -470,12 +482,10 @@
       return storeMatch && dateMatch;
     });
 
-    // Tentukan siapa Store Pengirim (Transfer OUT) dan Store Penerima (Transfer IN)
     const isCurrentSender = /OUT|TO/i.test(g.kategori) && !/IN/i.test(g.kategori);
     const senderName = isCurrentSender ? currentStoreName : opp.name;
     const receiverName = isCurrentSender ? opp.name : currentStoreName;
 
-    // Kumpulkan link Surat Jalan dari Store Lawan yang cocok dengan transaksi ini
     const oppUrls = [];
     oppRelevant.forEach(function(r) {
       if (r.imgUrl && r.imgUrl.indexOf("http") === 0 && oppUrls.indexOf(r.imgUrl) === -1) {
@@ -486,13 +496,25 @@
     const senderImgUrl = isCurrentSender ? (g.imgUrl || "") : (oppUrls[0] || "");
     const receiverImgUrl = isCurrentSender ? (oppUrls[0] || "") : (g.imgUrl || "");
 
-    // Bangun Halaman 1: Perbandingan Data Analysis
+    const matchedOppRowNums = [];
+    const currentRowNums = [];
+    let hasMissingOpponentItem = false;
+    let hasDiffQty = false;
+
     const itemsHtml = g.items.map(function(it) {
+      currentRowNums.push(it.row);
+
       const itKey = it.item.toUpperCase().replace(/\(.*?\)/g, "").trim();
       const match = oppRelevant.find(function(r) {
         const rk = r.item.toUpperCase().replace(/\(.*?\)/g, "").trim();
         return rk === itKey || rk.indexOf(itKey) > -1 || itKey.indexOf(rk) > -1;
       });
+
+      if (match && matchedOppRowNums.indexOf(match.row) === -1) {
+        matchedOppRowNums.push(match.row);
+      }
+      if (!match) hasMissingOpponentItem = true;
+      if (match && Number(match.qty) !== Number(it.qty)) hasDiffQty = true;
 
       const senderQtyText = isCurrentSender
         ? (it.qty + " " + it.uom)
@@ -507,6 +529,17 @@
         : isSameQty
           ? '<span class="badge status-clear">✅ QTY Sesuai</span>'
           : '<span class="badge" style="background:#fef3c7;color:#92400e;">⚠️ QTY Selisih</span>';
+
+      const curSt = String(it.status || "").toUpperCase();
+      const oppSt = match ? String(match.status || "").toUpperCase() : "";
+      const existingNote = it.comment || (match && match.comment) || "";
+
+      const sheetStateInfo =
+        '<div style="display:flex;justify-content:space-between;font-size:10.5px;color:#64748b;margin-top:6px;padding-top:5px;border-top:1px dashed #e2e8f0;">' +
+          '<span>Status ' + esc(currentStoreName) + ': <b>' + esc(curSt || 'BELUM') + '</b></span>' +
+          '<span>Status ' + esc(opp.name) + ': <b>' + esc(match ? (oppSt || 'BELUM') : '-') + '</b></span>' +
+        '</div>' +
+        (existingNote ? '<div class="cmp-sheet-note">💬 Catatan Sheet: ' + esc(existingNote) + '</div>' : '');
 
       return '<div class="cmp-card ' + (isSameQty ? 'cmp-match' : 'cmp-diff') + '">' +
         '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">' +
@@ -523,10 +556,46 @@
             '<div class="cmp-side-val" style="color:' + (isCurrentSender && !match ? '#dc2626' : '#0f172a') + ';">' + esc(receiverQtyText) + '</div>' +
           '</div>' +
         '</div>' +
+        sheetStateInfo +
       '</div>';
     }).join("");
 
-    // Bangun Halaman 2: Gambar Surat Jalan Kedua Store
+    activeCompareCtx = {
+      group: g,
+      currentStoreName: currentStoreName,
+      opp: opp,
+      oppIndCol: oppIndCol,
+      currentRows: currentRowNums,
+      oppRows: matchedOppRowNums,
+      senderName: senderName,
+      receiverName: receiverName
+    };
+
+    // Saran auto-comment otomatis berdasarkan kondisi data
+    let defaultAutoComment = "";
+    if (hasMissingOpponentItem) {
+      defaultAutoComment = opp.name + " belum input Transfer di Data Analysis (Tgl " + g.date + ")";
+    } else if (hasDiffQty) {
+      defaultAutoComment = "QTY Transfer antara " + senderName + " dan " + receiverName + " selisih";
+    } else if (!senderImgUrl || !receiverImgUrl) {
+      const missingSjStore = (!senderImgUrl && !receiverImgUrl)
+        ? (senderName + " & " + receiverName)
+        : (!senderImgUrl ? senderName : receiverName);
+      defaultAutoComment = missingSjStore + " belum upload foto Surat Jalan";
+    }
+
+    const autoChips = [
+      opp.name + " belum input TITO",
+      "QTY Transfer Pengirim & Penerima selisih",
+      "Foto Surat Jalan belum diupload",
+      "Foto Surat Jalan buram / tidak jelas",
+      "Tanggal input TITO berbeda"
+    ];
+
+    const chipsHtml = autoChips.map(function(txt) {
+      return '<button type="button" class="cmp-chip" onclick="pickCompareAutoComment(\'' + esc(txt).replace(/'/g, "\\'") + '\')">+ ' + esc(txt) + '</button>';
+    }).join("");
+
     function buildSjCard(roleLabel, storeTitle, url, containerId) {
       const hasUrl = url && url.indexOf("http") === 0;
       const extBtn = hasUrl
@@ -548,12 +617,16 @@
       '</div>';
     }
 
+    const oppCountLabel = matchedOppRowNums.length > 0
+      ? "Pengirim & Penerima"
+      : currentStoreName + " Saja (Lawan Belum Input)";
+
     body.innerHTML =
       '<div class="cmp-tabs">' +
         '<button type="button" id="cmpTabBtn1" class="cmp-tab-btn active" onclick="switchComparePage(1)">1. 📊 Data Analysis</button>' +
         '<button type="button" id="cmpTabBtn2" class="cmp-tab-btn" onclick="switchComparePage(2)">2. 🖼️ Surat Jalan (2 Store)</button>' +
       '</div>' +
-      '<div style="padding:12px;">' +
+      '<div style="padding:12px 12px 20px;">' +
         '<div class="route-banner">' +
           '<div class="route-box">' +
             '<div class="route-role sender">📤 Store Pengirim</div>' +
@@ -570,15 +643,146 @@
           buildSjCard("Surat Jalan Store Pengirim (Transfer OUT)", senderName, senderImgUrl, "sjBoxSender") +
           buildSjCard("Surat Jalan Store Penerima (Transfer IN)", receiverName, receiverImgUrl, "sjBoxReceiver") +
         '</div>' +
+      '</div>' +
+      '<div class="cmp-footer-bar">' +
+        '<div id="cmpTbcPanel" class="cmp-tbc-panel">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;">' +
+            '<span style="font-size:11.5px;font-weight:800;color:#92400e;">💬 Auto-Comment (Tampil di App & Sheet Store)</span>' +
+            '<button type="button" onclick="toggleCompareTbcPanel(false)" style="border:none;background:none;color:#92400e;font-weight:800;cursor:pointer;">✕</button>' +
+          '</div>' +
+          '<div class="cmp-auto-chips">' + chipsHtml + '</div>' +
+          '<textarea id="cmpCommentInput" class="cmp-comment-input" rows="2" placeholder="Pilih auto-comment di atas atau ketik alasan...">' + esc(defaultAutoComment) + '</textarea>' +
+          (matchedOppRowNums.length > 0
+            ? '<label style="display:flex;align-items:center;gap:6px;font-size:11.5px;color:#78350f;margin-top:6px;font-weight:700;">' +
+                '<input type="checkbox" id="cmpApplyBothTbc" checked> Terapkan To Be Confirm ke kedua store (' + esc(senderName) + ' & ' + esc(receiverName) + ')' +
+              '</label>'
+            : '') +
+          '<button type="button" id="btnSaveCmpTbc" class="cmp-action-btn" style="width:100%;margin-top:8px;background:#d97706;color:#fff;" onclick="submitCompareStatus(\'TO BE CONFIRM\')">💾 Simpan TO BE CONFIRM</button>' +
+        '</div>' +
+        '<div class="cmp-btn-row">' +
+          '<button type="button" id="btnCmpTbcOpen" class="cmp-action-btn cmp-btn-tbc" onclick="toggleCompareTbcPanel(true)">⚠️ To Be Confirm</button>' +
+          '<button type="button" id="btnCmpClearAll" class="cmp-action-btn cmp-btn-clear" onclick="submitCompareStatus(\'CLEAR\')">✅ CLEAR (' + esc(oppCountLabel) + ')</button>' +
+        '</div>' +
       '</div>';
 
-    // Muat gambar Imgur untuk masing-masing store jika link tersedia
     if (senderImgUrl && senderImgUrl.indexOf("http") === 0) {
       loadCompareSjImage(senderImgUrl, "sjBoxSender");
     }
     if (receiverImgUrl && receiverImgUrl.indexOf("http") === 0) {
       loadCompareSjImage(receiverImgUrl, "sjBoxReceiver");
     }
+  }
+
+  function toggleCompareTbcPanel(show) {
+    const panel = document.getElementById("cmpTbcPanel");
+    if (!panel) return;
+    panel.classList.toggle("open", !!show);
+    if (show) {
+      const inp = document.getElementById("cmpCommentInput");
+      if (inp) inp.focus();
+    }
+  }
+
+  function pickCompareAutoComment(text) {
+    const inp = document.getElementById("cmpCommentInput");
+    if (!inp) return;
+    const cur = inp.value.trim();
+    if (!cur) {
+      inp.value = text;
+    } else if (cur.indexOf(text) === -1) {
+      inp.value = cur + "; " + text;
+    }
+    inp.focus();
+  }
+
+  function submitCompareStatus(newStatus) {
+    if (!activeCompareCtx) return;
+    const ctx = activeCompareCtx;
+    const isTbc = newStatus === "TO BE CONFIRM";
+    const commentVal = isTbc ? String((document.getElementById("cmpCommentInput") || {}).value || "").trim() : "";
+
+    if (isTbc && !commentVal) {
+      alert("Silakan pilih auto-comment atau tulis keterangan terlebih dahulu.");
+      return;
+    }
+
+    const applyBothTbc = isTbc
+      ? (document.getElementById("cmpApplyBothTbc") ? document.getElementById("cmpApplyBothTbc").checked : false)
+      : true; // Kalau CLEAR, otomatis clear Pengirim & Penerima
+
+    const btnClear = document.getElementById("btnCmpClearAll");
+    const btnTbc = document.getElementById("btnCmpTbcOpen");
+    const btnSaveTbc = document.getElementById("btnSaveCmpTbc");
+    if (btnClear) btnClear.disabled = true;
+    if (btnTbc) btnTbc.disabled = true;
+    if (btnSaveTbc) {
+      btnSaveTbc.disabled = true;
+      btnSaveTbc.textContent = "⏳ Menyimpan...";
+    }
+    if (!isTbc && btnClear) {
+      btnClear.textContent = "⏳ Menyimpan CLEAR 2 Store...";
+    }
+
+    const payload = {
+      status: newStatus,
+      comment: commentVal,
+      current: {
+        ssId: state.ssId,
+        sheetName: state.intito.sheetName || "In, TITO",
+        indCol: state.intito.indCol || 8,
+        rows: ctx.currentRows
+      },
+      opponent: (applyBothTbc && ctx.oppRows.length > 0)
+        ? {
+            ssId: ctx.opp.id,
+            indCol: ctx.oppIndCol || 8,
+            rows: ctx.oppRows
+          }
+        : null
+    };
+
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (!res || !res.success) {
+          alert("Gagal menyimpan: " + ((res && res.error) || "Terjadi kesalahan."));
+          if (btnClear) { btnClear.disabled = false; btnClear.textContent = "✅ CLEAR"; }
+          if (btnTbc) btnTbc.disabled = false;
+          if (btnSaveTbc) { btnSaveTbc.disabled = false; btnSaveTbc.textContent = "💾 Simpan TO BE CONFIRM"; }
+          return;
+        }
+
+        // Perbarui state lokal Store Aktif
+        ctx.group.items.forEach(function(it) {
+          it.status = newStatus;
+          it.comment = isTbc ? commentVal : "";
+        });
+        ctx.group.isAllClear = ctx.group.items.every(function(it) {
+          return it.status === "CLEAR";
+        });
+
+        // Perbarui cache lokal Store Lawan jika ikut diupdate
+        if (payload.opponent && state.compareCache[ctx.opp.id]) {
+          const oppCacheRows = state.compareCache[ctx.opp.id].rows || [];
+          oppCacheRows.forEach(function(r) {
+            if (ctx.oppRows.indexOf(r.row) > -1) {
+              r.status = newStatus;
+              r.comment = isTbc ? commentVal : "";
+            }
+          });
+        }
+
+        showToast("✅ Tersimpan (" + (res.updatedSummary || newStatus) + ")");
+        updateBadges();
+        renderCards();
+        renderCompareResult(ctx.group, ctx.currentStoreName, ctx.opp, state.compareCache[ctx.opp.id]);
+      })
+      .withFailureHandler(function(err) {
+        alert("Error koneksi: " + err.message);
+        if (btnClear) btnClear.disabled = false;
+        if (btnTbc) btnTbc.disabled = false;
+        if (btnSaveTbc) { btnSaveTbc.disabled = false; btnSaveTbc.textContent = "💾 Simpan TO BE CONFIRM"; }
+      })
+      .updateTransferPairIndicators(payload);
   }
 
   function loadCompareSjImage(imgUrl, targetElId) {
@@ -602,6 +806,7 @@
   }
 
   function closeCompareModal() {
+    activeCompareCtx = null;
     document.getElementById("cmpModal").classList.remove("open");
   }
 

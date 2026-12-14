@@ -235,18 +235,36 @@ function updateItemIndicators(spreadsheetId, sheetName, indCol, updates) {
     });
     if (!sheet) return { success: false, error: "Sheet '" + sheetName + "' tidak ditemukan." };
 
+    const targetCol = Number(indCol) || 8; // Default kolom H (COLOR INDICATOR)
+
     updates.forEach(function(u) {
-      const cell = sheet.getRange(u.row, indCol);
-      const val = String(u.status || '').toUpperCase();
+      const cell = sheet.getRange(Number(u.row), targetCol);
+      const val = String(u.status || '').trim().toUpperCase();
+      const noteText = String(u.comment || '').trim();
+
       cell.setValue(val);
+
       if (val === 'CLEAR') {
         cell.setBackground('#00ff00');
         cell.setFontWeight('bold');
+        cell.clearNote(); // Bersihkan catatan sel saat sudah CLEAR
       } else if (val === 'TO BE CONFIRM') {
         cell.setBackground('#ffff00');
         cell.setFontWeight('bold');
+        if (noteText) {
+          cell.setNote('Cost Control: ' + noteText);
+        }
+      } else if (val === 'NOT CLEAR') {
+        cell.setBackground('#ff0000');
+        cell.setFontColor('#ffffff');
+        cell.setFontWeight('bold');
+        if (noteText) {
+          cell.setNote('Cost Control: ' + noteText);
+        }
       } else {
         cell.setBackground(null);
+        cell.setFontColor('#000000');
+        cell.clearNote();
       }
     });
 
