@@ -1,0 +1,615 @@
+<script>
+  let state = {
+    stores: [],
+    ssId: "",
+    activeTab: "INTITO",
+    filter: "PENDING",
+    intito: { sheetName: "In, TITO", indCol: 8, groups: [], dates: [] },
+    waste: { sheetName: "Waste - Management", indCol: 7, groups: [], dates: [] },
+    compareCache: {},
+    activeModalGroupId: null
+  };
+
+  window.addEventListener("load", function() {
+    loadPeriod("", 0);
+  });
+
+  function showToast(msg) {
+    const t = document.getElementById("toast");
+    t.textContent = msg;
+    t.style.display = "block";
+    clearTimeout(window._toastTimer);
+    window._toastTimer = setTimeout(function() { t.style.display = "none"; }, 2400);
+  }
+
+  function reloadPeriod() {
+    const y = document.getElementById("yearSelect").value;
+    const m = Number(document.getElementById("monthSelect").value || 0);
+    loadPeriod(y, m);
+  }
+
+  function onPeriodChange() {
+    const y = document.getElementById("yearSelect").value;
+    const m = Number(document.getElementById("monthSelect").value || 0);
+    loadPeriod(y, m);
+  }
+
+  function loadPeriod(year, month) {
+    const storeSel = document.getElementById("storeSelect");
+    storeSel.innerHTML = '<option value="">⏳ Memuat daftar store...</option>';
+    document.getElementById("periodMeta").textContent = "Membaca folder Drive...";
+
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (!res.success) {
+          document.getElementById("periodMeta").textContent = "Gagal memuat folder";
+          storeSel.innerHTML = '<option value="">Error memuat store</option>';
+          alert(res.error);
+          return;
+        }
+
+        const ySel = document.getElementById("yearSelect");
+        ySel.innerHTML = res.years.map(function(y) {
+          return '<option value="' + y + '"' + (y === res.selectedYear ? ' selected' : '') + '>' + y + '</option>';
+        }).join("");
+
+        const mSel = document.getElementById("monthSelect");
+        mSel.innerHTML = res.months.map(function(m) {
+          const mark = m.hasData ? '' : ' (Kosong)';
+          return '<option value="' + m.value + '"' + (m.value === res.selectedMonth ? ' selected' : '') + '>' + m.name + mark + '</option>';
+        }).join("");
+
+        state.stores = res.stores || [];
+        state.compareCache = {};
+
+        const monthName = (res.months.find(function(x) { return x.value === res.selectedMonth; }) || {}).name || "";
+        document.getElementById("periodMeta").textContent = monthName + " " + res.selectedYear + " · " + state.stores.length + " Store";
+        document.getElementById("storeLabel").textContent = "PILIH STORE (" + state.stores.length + ")";
+
+        storeSel.innerHTML = '<option value="">-- Pilih Store (' + state.stores.length + ') --</option>';
+        state.stores.forEach(function(s) {
+          const opt = document.createElement("option");
+          opt.value = s.id;
+          opt.textContent = s.name + (s.region ? " [" + s.region + "]" : "");
+          storeSel.appendChild(opt);
+        });
+      })
+      .withFailureHandler(function(err) {
+        document.getElementById("periodMeta").textContent = "Koneksi terputus";
+        alert("Gagal terhubung ke server: " + err.message);
+      })
+      .getPeriodAndStores(year, month);
+  }
+
+  function loadStoreSheet() {
+    const ssId = document.getElementById("storeSelect").value;
+    if (!ssId) return;
+    state.ssId = ssId;
+
+    document.getElementById("sheetTabs").style.display = "none";
+    document.getElementById("filterBar").style.display = "none";
+    document.getElementById("summaryStrip").textContent = "";
+    document.getElementById("cardList").innerHTML = '<div class="center-msg">⏳ Membaca sheet In, TITO &amp; Waste - Management...</div>';
+
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (!res.success) {
+          document.getElementById("cardList").innerHTML = '<div class="center-msg" style="color:#dc2626;">⚠️ ' + esc(res.error) + '</div>';
+          return;
+        }
+        state.intito = res.intito;
+        state.waste = res.waste;
+
+        document.getElementById("sheetTabs").style.display = "grid";
+        document.getElementById("filterBar").style.display = "flex";
+        updateBadges();
+        populateDates();
+        renderCards();
+      })
+      .withFailureHandler(function(err) {
+        document.getElementById("cardList").innerHTML = '<div class="center-msg" style="color:#dc2626;">Error: ' + esc(err.message) + '</div>';
+      })
+      .getStoreCheckData(ssId);
+  }
+
+  function currentDataset() {
+    return state.activeTab === "WASTE" ? state.waste : state.intito;
+  }
+
+  function updateBadges() {
+    const pIn = state.intito.groups.filter(function(g) { return !g.isAllClear; }).length;
+    const pWa = state.waste.groups.filter(function(g) { return !g.isAllClear; }).length;
+    document.getElementById("cntIntito").textContent = pIn;
+    document.getElementById("cntWaste").textContent = pWa;
+  }
+
+  function switchSheetTab(tab) {
+    state.activeTab = tab;
+    document.getElementById("stabIntito").classList.toggle("active", tab === "INTITO");
+    document.getElementById("stabWaste").classList.toggle("active", tab === "WASTE");
+    populateDates();
+    renderCards();
+  }
+
+  function populateDates() {
+    const ds = currentDataset();
+    const dSel = document.getElementById("dateSelect");
+    const prev = dSel.value;
+    dSel.innerHTML = '<option value="ALL">Semua Tgl</option>';
+    (ds.dates || []).forEach(function(d) {
+      const opt = document.createElement("option");
+      opt.value = d;
+      opt.textContent = "Tgl " + d;
+      dSel.appendChild(opt);
+    });
+    if (prev && (ds.dates || []).indexOf(prev) > -1) dSel.value = prev;
+  }
+
+  function setFilter(mode) {
+    state.filter = mode;
+    document.getElementById("chipPending").classList.toggle("active", mode === "PENDING");
+    document.getElementById("chipAll").classList.toggle("active", mode === "ALL");
+    document.getElementById("chipClear").classList.toggle("active", mode === "CLEAR");
+    renderCards();
+  }
+
+  // Helper merender baris item + 3 tombol aksi (Clear / Confirm + Comment / Not Clear)
+  function buildItemControlRow(g, it, idx, scopePrefix) {
+    const st = String(it.status || "").toUpperCase().trim();
+    const isClear = st === "CLEAR";
+    const isTbc = st === "TO BE CONFIRM";
+    const isNc = st === "NOT CLEAR";
+    const boxId = scopePrefix + "_tbc_" + g.groupId + "_" + it.row;
+    const inpId = scopePrefix + "_inp_" + g.groupId + "_" + it.row;
+
+    const titleText = (typeof idx === "number" ? (idx + 1) + ". " : "") + it.item;
+    const extra = (it.remark || it.info)
+      ? '<div class="item-sub">' + esc([it.remark, it.info].filter(Boolean).join(" • ")) + '</div>'
+      : '';
+    const commentBadge = it.comment
+      ? '<div class="item-comment-note">💬 ' + esc(it.comment) + '</div>'
+      : '';
+
+    return '<div class="item-row" style="flex-wrap:wrap;">' +
+      '<div class="item-info" style="min-width:130px;">' +
+        '<div class="item-name">' + esc(titleText) + '</div>' +
+        '<div class="item-qty">' + esc(it.qty) + ' ' + esc(it.uom) + '</div>' +
+        extra +
+        commentBadge +
+      '</div>' +
+      '<div class="status-actions">' +
+        '<button type="button" class="st-opt-btn opt-clear ' + (isClear ? 'active' : '') + '" ' +
+          'onclick="setSingleItemStatus(\'' + g.groupId + '\',' + it.row + ',\'CLEAR\',\'\')">✅ Clear</button>' +
+        '<button type="button" class="st-opt-btn opt-tbc ' + (isTbc ? 'active' : '') + '" ' +
+          'onclick="toggleInlineCommentBox(\'' + boxId + '\',\'' + inpId + '\')">⚠️ Confirm</button>' +
+        '<button type="button" class="st-opt-btn opt-nc ' + (isNc ? 'active' : '') + '" ' +
+          'onclick="setSingleItemStatus(\'' + g.groupId + '\',' + it.row + ',\'NOT CLEAR\',\'\')">❌ Not Clear</button>' +
+      '</div>' +
+      '<div id="' + boxId + '" class="tbc-inline-box">' +
+        '<div class="tbc-chips">' +
+          '<button type="button" class="tbc-chip" onclick="fillQuickComment(\'' + inpId + '\',\'Foto SJ buram / kurang jelas\')">📷 SJ Kurang Jelas</button>' +
+          '<button type="button" class="tbc-chip" onclick="fillQuickComment(\'' + inpId + '\',\'Store lawan belum input TITO\')">🏪 Store Lawan Belum Input</button>' +
+          '<button type="button" class="tbc-chip" onclick="fillQuickComment(\'' + inpId + '\',\'QTY tidak sesuai SJ\')">🔢 QTY Selisih</button>' +
+        '</div>' +
+        '<div class="tbc-input-row">' +
+          '<input type="text" id="' + inpId + '" class="tbc-input" value="' + esc(it.comment || '') + '" placeholder="Tulis catatan To Be Confirm...">' +
+          '<button type="button" class="tbc-save-btn" onclick="submitInlineComment(\'' + g.groupId + '\',' + it.row + ',\'' + inpId + '\',\'' + boxId + '\')">Simpan</button>' +
+        '</div>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function toggleInlineCommentBox(boxId, inpId) {
+    const box = document.getElementById(boxId);
+    if (!box) return;
+    const willOpen = !box.classList.contains("open");
+    box.classList.toggle("open", willOpen);
+    if (willOpen) {
+      const inp = document.getElementById(inpId);
+      if (inp) inp.focus();
+    }
+  }
+
+  function fillQuickComment(inpId, text) {
+    const inp = document.getElementById(inpId);
+    if (inp) {
+      inp.value = text;
+      inp.focus();
+    }
+  }
+
+  function submitInlineComment(groupId, rowNum, inpId, boxId) {
+    const inp = document.getElementById(inpId);
+    const commentText = inp ? inp.value.trim() : "";
+    if (!commentText) {
+      alert("Isi atau pilih alasan komentar terlebih dahulu sebelum menyimpan To Be Confirm.");
+      if (inp) inp.focus();
+      return;
+    }
+    const box = document.getElementById(boxId);
+    if (box) box.classList.remove("open");
+    setSingleItemStatus(groupId, rowNum, "TO BE CONFIRM", commentText);
+  }
+
+  function renderCards() {
+    const ds = currentDataset();
+    const container = document.getElementById("cardList");
+    const selectedDate = document.getElementById("dateSelect").value;
+
+    const filtered = (ds.groups || []).filter(function(g) {
+      if (selectedDate !== "ALL" && g.date !== selectedDate) return false;
+      if (state.filter === "PENDING" && g.isAllClear) return false;
+      if (state.filter === "CLEAR" && !g.isAllClear) return false;
+      return true;
+    });
+
+    const pendingCount = (ds.groups || []).filter(function(g) { return !g.isAllClear; }).length;
+    document.getElementById("summaryStrip").innerHTML =
+      '<span>Menampilkan <b>' + filtered.length + '</b> grup</span>' +
+      '<span>Belum clear: <b>' + pendingCount + '</b></span>';
+
+    if (!filtered.length) {
+      container.innerHTML = '<div class="center-msg">🎉 Tidak ada data pada filter ini.</div>';
+      return;
+    }
+
+    container.innerHTML = filtered.map(function(g) {
+      const itemsHtml = g.items.map(function(it) {
+        return buildItemControlRow(g, it, null, "card");
+      }).join("");
+
+      const hasLink = g.imgUrl && g.imgUrl.indexOf("http") === 0;
+      const isTransfer = state.activeTab === "INTITO" && /TRANSFER|TI|TO/i.test(g.kategori) && g.store;
+      const cmpBtn = isTransfer
+        ? '<button class="btn btn-cmp" onclick="openCompareModal(\'' + g.groupId + '\')">🔄 Bandingkan dengan ' + esc(g.store) + '</button>'
+        : '';
+
+      return '<div class="card ' + (g.isAllClear ? 'all-clear' : 'pending') + '">' +
+        '<div class="card-head">' +
+          '<div class="badge-row">' +
+            '<span class="badge date">Tgl ' + esc(g.date || '-') + '</span>' +
+            '<span class="badge">' + esc(g.kategori || ds.sheetName) + '</span>' +
+            '<span class="badge ' + (g.isAllClear ? 'status-clear' : 'status-pending') + '">' + (g.isAllClear ? 'CLEAR' : 'PERLU CEK') + '</span>' +
+          '</div>' +
+          (g.store ? '<div class="store-origin">Store: ' + esc(g.store) + '</div>' : '') +
+        '</div>' +
+        '<div>' + itemsHtml + '</div>' +
+        '<div class="card-actions">' +
+          '<button class="btn btn-sj ' + (hasLink ? '' : 'no-link') + '" onclick="openSjModal(\'' + g.groupId + '\')">' +
+            (hasLink ? '🖼️ Lihat Evidence' : '⚠️ Tanpa Link') +
+          '</button>' +
+          '<button class="btn btn-clear" ' + (g.isAllClear ? 'disabled' : '') + ' onclick="clearWholeGroup(\'' + g.groupId + '\')">' +
+            (g.isAllClear ? '✅ Clear' : '✅ CLEAR Semua') +
+          '</button>' +
+          cmpBtn +
+        '</div>' +
+      '</div>';
+    }).join("");
+  }
+
+  function renderModalBottom(g) {
+    document.getElementById("splitBottom").innerHTML = g.items.map(function(it, idx) {
+      return buildItemControlRow(g, it, idx, "modal");
+    }).join("");
+
+    const clearBtn = document.getElementById("modalClearBtn");
+    clearBtn.disabled = g.isAllClear;
+    clearBtn.onclick = function() { clearWholeGroup(g.groupId, true); };
+  }
+
+  function openSjModal(groupId) {
+    const ds = currentDataset();
+    const g = ds.groups.find(function(x) { return x.groupId === groupId; });
+    if (!g) return;
+
+    state.activeModalGroupId = groupId;
+    document.getElementById("modalTitle").textContent = "Tgl " + g.date + " • " + (g.store || g.kategori);
+    document.getElementById("splitInfo").textContent = "Data Analysis (" + g.items.length + " item)";
+    renderModalBottom(g);
+
+    const extBtn = document.getElementById("extLinkBtn");
+    const top = document.getElementById("splitTop");
+    document.getElementById("sjModal").classList.add("open");
+
+    if (!g.imgUrl || g.imgUrl.indexOf("http") !== 0) {
+      extBtn.style.display = "none";
+      top.innerHTML = '<div class="center-msg" style="background:transparent;color:#fca5a5;">Tidak ada link gambar pada baris ini.</div>';
+      return;
+    }
+
+    extBtn.style.display = "flex";
+    extBtn.href = g.imgUrl;
+    top.innerHTML = '<div style="color:#fff;padding:20px;">⏳ Memuat gambar...</div>';
+
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (!res.success) {
+          top.innerHTML = '<div style="color:#fde047;padding:16px;text-align:center;">' + esc(res.error) + '</div>';
+          return;
+        }
+        top.innerHTML = res.images.map(function(src) {
+          return '<img src="' + src + '" class="sj-img" onclick="this.classList.toggle(\'zoomed\')">';
+        }).join("");
+      })
+      .withFailureHandler(function(err) {
+        top.innerHTML = '<div style="color:#fca5a5;padding:16px;">Error: ' + esc(err.message) + '</div>';
+      })
+      .resolveImgurPreview(g.imgUrl);
+  }
+
+  function toggleSplitSize() {
+    document.getElementById("splitTop").classList.toggle("tall");
+  }
+
+  function closeModal() {
+    state.activeModalGroupId = null;
+    document.getElementById("sjModal").classList.remove("open");
+  }
+
+  function clearWholeGroup(groupId, fromModal) {
+    const ds = currentDataset();
+    const g = ds.groups.find(function(x) { return x.groupId === groupId; });
+    if (!g) return;
+
+    const updates = g.items.map(function(it) { return { row: it.row, status: "CLEAR", comment: "" }; });
+    g.items.forEach(function(it) { it.status = "CLEAR"; });
+    g.isAllClear = true;
+    if (fromModal) closeModal();
+    updateBadges();
+    renderCards();
+    showToast("Menyimpan CLEAR...");
+
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (res.success) showToast("✅ Tersimpan CLEAR!");
+        else alert(res.error);
+      })
+      .withFailureHandler(function(err) { alert("Gagal update: " + err.message); })
+      .updateItemIndicators(state.ssId, ds.sheetName, ds.indCol, updates);
+  }
+
+  function setSingleItemStatus(groupId, rowNum, newStatus, commentText) {
+    const ds = currentDataset();
+    const g = ds.groups.find(function(x) { return x.groupId === groupId; });
+    if (!g) return;
+    const it = g.items.find(function(x) { return x.row === rowNum; });
+    if (!it) return;
+
+    it.status = newStatus;
+    if (commentText) it.comment = commentText;
+    g.isAllClear = g.items.every(function(x) { return x.status === "CLEAR"; });
+
+    updateBadges();
+    renderCards();
+    if (state.activeModalGroupId === groupId && document.getElementById("sjModal").classList.contains("open")) {
+      renderModalBottom(g);
+    }
+
+    showToast("Menyimpan " + newStatus + "...");
+
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (res.success) showToast("✅ Tersimpan: " + newStatus);
+        else alert(res.error);
+      })
+      .withFailureHandler(function(err) { alert("Gagal update: " + err.message); })
+      .updateItemIndicators(state.ssId, ds.sheetName, ds.indCol, [{
+        row: rowNum,
+        status: newStatus,
+        comment: commentText || ""
+      }]);
+  }
+
+ // Bandingkan dengan store lawan (2 Halaman: Data Analysis & Surat Jalan 2 Store)
+  function openCompareModal(groupId) {
+    const g = state.intito.groups.find(function(x) { return x.groupId === groupId; });
+    if (!g) return;
+
+    const currentStoreName = (state.stores.find(function(s) { return s.id === state.ssId; }) || {}).name || "STORE AKTIF";
+    const targetNorm = g.store.toUpperCase().replace(/[^A-Z0-9]/g, "");
+    const opp = state.stores.find(function(s) {
+      const sn = s.name.toUpperCase().replace(/[^A-Z0-9]/g, "");
+      return sn === targetNorm || sn.indexOf(targetNorm) > -1 || targetNorm.indexOf(sn) > -1;
+    });
+
+    const modal = document.getElementById("cmpModal");
+    const body = document.getElementById("cmpBody");
+    document.getElementById("cmpTitle").textContent = currentStoreName + " ↔ " + g.store + " (Tgl " + g.date + ")";
+    modal.classList.add("open");
+
+    if (!opp) {
+      body.innerHTML = '<div class="center-msg" style="color:#dc2626;">File store lawan <b>' + esc(g.store) + '</b> tidak ditemukan di folder bulan ini.</div>';
+      return;
+    }
+
+    if (state.compareCache[opp.id]) {
+      renderCompareResult(g, currentStoreName, opp, state.compareCache[opp.id]);
+      return;
+    }
+
+    body.innerHTML = '<div class="center-msg">⏳ Membuka data & Surat Jalan milik <b>' + esc(opp.name) + '</b>...</div>';
+
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (!res.success) {
+          body.innerHTML = '<div class="center-msg" style="color:#dc2626;">⚠️ ' + esc(res.error) + '</div>';
+          return;
+        }
+        state.compareCache[opp.id] = res.rows || [];
+        renderCompareResult(g, currentStoreName, opp, state.compareCache[opp.id]);
+      })
+      .withFailureHandler(function(err) {
+        body.innerHTML = '<div class="center-msg" style="color:#dc2626;">Gagal terhubung: ' + esc(err.message) + '</div>';
+      })
+      .getCompareInTitoData(opp.id);
+  }
+
+  function switchComparePage(pageIdx) {
+    const btn1 = document.getElementById("cmpTabBtn1");
+    const btn2 = document.getElementById("cmpTabBtn2");
+    const pg1 = document.getElementById("cmpPageData");
+    const pg2 = document.getElementById("cmpPageSj");
+    if (!btn1 || !btn2 || !pg1 || !pg2) return;
+
+    btn1.classList.toggle("active", pageIdx === 1);
+    btn2.classList.toggle("active", pageIdx === 2);
+    pg1.style.display = (pageIdx === 1) ? "block" : "none";
+    pg2.style.display = (pageIdx === 2) ? "block" : "none";
+  }
+
+  function renderCompareResult(g, currentStoreName, opp, oppRows) {
+    const body = document.getElementById("cmpBody");
+    const dNum = Number(g.date);
+    const curNorm = currentStoreName.toUpperCase().replace(/[^A-Z0-9]/g, "");
+
+    // Filter baris lawan yang menyebut store aktif pada tanggal sama (atau H-1 / H+1)
+    const oppRelevant = oppRows.filter(function(r) {
+      const rStoreNorm = String(r.store || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+      const storeMatch = !rStoreNorm || rStoreNorm.indexOf(curNorm) > -1 || curNorm.indexOf(rStoreNorm) > -1;
+      const dateMatch = Number(r.date) === dNum || (!isNaN(dNum) && Math.abs(Number(r.date) - dNum) <= 1);
+      return storeMatch && dateMatch;
+    });
+
+    // Tentukan siapa Store Pengirim (Transfer OUT) dan Store Penerima (Transfer IN)
+    const isCurrentSender = /OUT|TO/i.test(g.kategori) && !/IN/i.test(g.kategori);
+    const senderName = isCurrentSender ? currentStoreName : opp.name;
+    const receiverName = isCurrentSender ? opp.name : currentStoreName;
+
+    // Kumpulkan link Surat Jalan dari Store Lawan yang cocok dengan transaksi ini
+    const oppUrls = [];
+    oppRelevant.forEach(function(r) {
+      if (r.imgUrl && r.imgUrl.indexOf("http") === 0 && oppUrls.indexOf(r.imgUrl) === -1) {
+        oppUrls.push(r.imgUrl);
+      }
+    });
+
+    const senderImgUrl = isCurrentSender ? (g.imgUrl || "") : (oppUrls[0] || "");
+    const receiverImgUrl = isCurrentSender ? (oppUrls[0] || "") : (g.imgUrl || "");
+
+    // Bangun Halaman 1: Perbandingan Data Analysis
+    const itemsHtml = g.items.map(function(it) {
+      const itKey = it.item.toUpperCase().replace(/\(.*?\)/g, "").trim();
+      const match = oppRelevant.find(function(r) {
+        const rk = r.item.toUpperCase().replace(/\(.*?\)/g, "").trim();
+        return rk === itKey || rk.indexOf(itKey) > -1 || itKey.indexOf(rk) > -1;
+      });
+
+      const senderQtyText = isCurrentSender
+        ? (it.qty + " " + it.uom)
+        : (match ? (match.qty + " " + match.uom + " (Tgl " + match.date + ")") : "Belum diinput");
+      const receiverQtyText = isCurrentSender
+        ? (match ? (match.qty + " " + match.uom + " (Tgl " + match.date + ")") : "Belum diinput")
+        : (it.qty + " " + it.uom);
+
+      const isSameQty = match && Number(match.qty) === Number(it.qty);
+      const statusBadge = !match
+        ? '<span class="badge" style="background:#fee2e2;color:#b91c1c;">❌ Lawan Belum Input</span>'
+        : isSameQty
+          ? '<span class="badge status-clear">✅ QTY Sesuai</span>'
+          : '<span class="badge" style="background:#fef3c7;color:#92400e;">⚠️ QTY Selisih</span>';
+
+      return '<div class="cmp-card ' + (isSameQty ? 'cmp-match' : 'cmp-diff') + '">' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">' +
+          '<div style="font-weight:800;font-size:13.5px;color:#0f172a;">' + esc(it.item) + '</div>' +
+          statusBadge +
+        '</div>' +
+        '<div class="cmp-dual-grid">' +
+          '<div class="cmp-side-box">' +
+            '<div class="cmp-side-label">📤 Pengirim (' + esc(senderName) + ')</div>' +
+            '<div class="cmp-side-val" style="color:' + (!isCurrentSender && !match ? '#dc2626' : '#0f172a') + ';">' + esc(senderQtyText) + '</div>' +
+          '</div>' +
+          '<div class="cmp-side-box">' +
+            '<div class="cmp-side-label">📥 Penerima (' + esc(receiverName) + ')</div>' +
+            '<div class="cmp-side-val" style="color:' + (isCurrentSender && !match ? '#dc2626' : '#0f172a') + ';">' + esc(receiverQtyText) + '</div>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+    }).join("");
+
+    // Bangun Halaman 2: Gambar Surat Jalan Kedua Store
+    function buildSjCard(roleLabel, storeTitle, url, containerId) {
+      const hasUrl = url && url.indexOf("http") === 0;
+      const extBtn = hasUrl
+        ? '<a href="' + url + '" target="_blank" style="color:#93c5fd;font-size:11.5px;font-weight:700;text-decoration:none;">🌐 Imgur</a>'
+        : '';
+      const content = hasUrl
+        ? '<div id="' + containerId + '" class="sj-compare-body"><div style="color:#fff;padding:16px;font-size:12.5px;">⏳ Memuat foto surat jalan...</div></div>'
+        : '<div class="sj-missing-box">⚠️ Belum input surat jalan</div>';
+
+      return '<div class="sj-compare-card">' +
+        '<div class="sj-compare-head">' +
+          '<div>' +
+            '<div style="font-size:10px;opacity:0.8;text-transform:uppercase;font-weight:700;">' + roleLabel + '</div>' +
+            '<div style="font-size:13px;font-weight:800;">' + esc(storeTitle) + '</div>' +
+          '</div>' +
+          extBtn +
+        '</div>' +
+        content +
+      '</div>';
+    }
+
+    body.innerHTML =
+      '<div class="cmp-tabs">' +
+        '<button type="button" id="cmpTabBtn1" class="cmp-tab-btn active" onclick="switchComparePage(1)">1. 📊 Data Analysis</button>' +
+        '<button type="button" id="cmpTabBtn2" class="cmp-tab-btn" onclick="switchComparePage(2)">2. 🖼️ Surat Jalan (2 Store)</button>' +
+      '</div>' +
+      '<div style="padding:12px;">' +
+        '<div class="route-banner">' +
+          '<div class="route-box">' +
+            '<div class="route-role sender">📤 Store Pengirim</div>' +
+            '<div class="route-store-name">' + esc(senderName) + '</div>' +
+          '</div>' +
+          '<div class="route-arrow">➔</div>' +
+          '<div class="route-box">' +
+            '<div class="route-role receiver">📥 Store Penerima</div>' +
+            '<div class="route-store-name">' + esc(receiverName) + '</div>' +
+          '</div>' +
+        '</div>' +
+        '<div id="cmpPageData">' + itemsHtml + '</div>' +
+        '<div id="cmpPageSj" style="display:none;">' +
+          buildSjCard("Surat Jalan Store Pengirim (Transfer OUT)", senderName, senderImgUrl, "sjBoxSender") +
+          buildSjCard("Surat Jalan Store Penerima (Transfer IN)", receiverName, receiverImgUrl, "sjBoxReceiver") +
+        '</div>' +
+      '</div>';
+
+    // Muat gambar Imgur untuk masing-masing store jika link tersedia
+    if (senderImgUrl && senderImgUrl.indexOf("http") === 0) {
+      loadCompareSjImage(senderImgUrl, "sjBoxSender");
+    }
+    if (receiverImgUrl && receiverImgUrl.indexOf("http") === 0) {
+      loadCompareSjImage(receiverImgUrl, "sjBoxReceiver");
+    }
+  }
+
+  function loadCompareSjImage(imgUrl, targetElId) {
+    google.script.run
+      .withSuccessHandler(function(res) {
+        const box = document.getElementById(targetElId);
+        if (!box) return;
+        if (!res || !res.success || !res.images || !res.images.length) {
+          box.innerHTML = '<div style="color:#fde047;padding:12px;font-size:12px;">Gagal memuat preview gambar. Klik tombol Imgur di kanan atas.</div>';
+          return;
+        }
+        box.innerHTML = res.images.map(function(src) {
+          return '<img src="' + src + '" class="sj-img" style="max-height:340px;margin-bottom:6px;" onclick="this.classList.toggle(\'zoomed\')">';
+        }).join("");
+      })
+      .withFailureHandler(function(err) {
+        const box = document.getElementById(targetElId);
+        if (box) box.innerHTML = '<div style="color:#fca5a5;padding:12px;font-size:12px;">Error: ' + esc(err.message) + '</div>';
+      })
+      .resolveImgurPreview(imgUrl);
+  }
+
+  function closeCompareModal() {
+    document.getElementById("cmpModal").classList.remove("open");
+  }
+
+  function esc(str) {
+    return String(str || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+</script>

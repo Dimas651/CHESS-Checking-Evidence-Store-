@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <base target="_top">
+  <meta charset="UTF-8">
+  <title>Evidence & TITO Checker</title>
+  <?!= include('Stylesheet'); ?>
+</head>
+<body>
+
+  <header class="app-header">
+    <div class="header-top">
+      <div>
+        <div class="app-title">📋 Evidence & TITO Checker</div>
+        <div id="periodMeta" class="app-sub">Memuat periode...</div>
+      </div>
+      <button class="icon-btn" onclick="reloadPeriod()">↻ Refresh</button>
+    </div>
+
+    <div class="period-grid">
+      <div class="field-box">
+        <label for="yearSelect">TAHUN</label>
+        <select id="yearSelect" onchange="onPeriodChange()"></select>
+      </div>
+      <div class="field-box">
+        <label for="monthSelect">BULAN</label>
+        <select id="monthSelect" onchange="onPeriodChange()"></select>
+      </div>
+    </div>
+
+    <div class="field-box" style="margin-top:8px;">
+      <label id="storeLabel" for="storeSelect">PILIH STORE</label>
+      <select id="storeSelect" onchange="loadStoreSheet()">
+        <option value="">Memuat store...</option>
+      </select>
+    </div>
+  </header>
+
+  <div id="sheetTabs" class="sheet-tabs" style="display:none;">
+    <button class="stab active" id="stabIntito" onclick="switchSheetTab('INTITO')">
+      📦 In, TITO <span id="cntIntito" class="pill">0</span>
+    </button>
+    <button class="stab" id="stabWaste" onclick="switchSheetTab('WASTE')">
+      🗑️ Waste Mgmt <span id="cntWaste" class="pill">0</span>
+    </button>
+  </div>
+
+  <div id="filterBar" class="filter-bar" style="display:none;">
+    <select id="dateSelect" class="date-mini" onchange="renderCards()">
+      <option value="ALL">Semua Tgl</option>
+    </select>
+    <button class="chip active" id="chipPending" onclick="setFilter('PENDING')">⏳ Perlu Cek</button>
+    <button class="chip" id="chipAll" onclick="setFilter('ALL')">📑 Semua</button>
+    <button class="chip" id="chipClear" onclick="setFilter('CLEAR')">✅ Clear</button>
+  </div>
+
+  <main class="container">
+    <div id="summaryStrip" class="summary-strip"></div>
+    <div id="cardList">
+      <div class="center-msg">Pilih <b>Store</b> di atas untuk mulai memeriksa Surat Jalan In, TITO &amp; Evidence Waste - Management.</div>
+    </div>
+  </main>
+
+  <!-- Modal Split-Screen: Atas Foto SJ / Evidence, Bawah Rincian Item -->
+  <div id="sjModal" class="modal">
+    <div class="modal-bar">
+      <div id="modalTitle" class="modal-title">Foto Evidence</div>
+      <button class="modal-close" onclick="closeModal()">✕ Tutup</button>
+    </div>
+    <div id="splitTop" class="split-top"></div>
+    <div class="split-divider">
+      <span id="splitInfo">Rincian Item</span>
+      <button type="button" class="split-toggle" onclick="toggleSplitSize()">↕️ Tinggi Foto</button>
+    </div>
+    <div id="splitBottom" class="split-bottom"></div>
+    <div class="modal-foot">
+      <a id="extLinkBtn" href="#" target="_blank" class="btn btn-sj" style="text-decoration:none;">🌐 Browser</a>
+      <button id="modalClearBtn" class="btn btn-clear">✅ CLEAR Semua</button>
+    </div>
+  </div>
+
+  <!-- Modal Bandingkan Store Lawan -->
+  <div id="cmpModal" class="modal">
+    <div class="modal-bar">
+      <div id="cmpTitle" class="modal-title">Bandingkan Store Lawan</div>
+      <button class="modal-close" onclick="closeCompareModal()">✕ Tutup</button>
+    </div>
+    <div id="cmpBody" class="cmp-body"></div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <?!= include('JavaScript'); ?>
+</body>
+</html>
